@@ -7,6 +7,9 @@
 .vscode/
 build/
 coverage/
+.gradle-user-home/
+flutter_doctor.txt
+flutter_version.txt
 
 # Generated platform folders
 .DS_Store

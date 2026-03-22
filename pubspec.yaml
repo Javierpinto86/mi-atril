@@ -12,6 +12,7 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.8
   file_picker: ^8.1.2
+  path_provider: ^2.1.4
   pdfx: ^2.9.2
   shared_preferences: ^2.3.2
 
@@ -22,3 +23,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/branding/
