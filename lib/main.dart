@@ -1999,19 +1999,23 @@ class _ScoreViewerState extends State<_ScoreViewer> {
           ),
           ),
         ),
-      child: _buildRotatedViewport(
-        height: imageHeight,
-        backgroundColor: AppPalette.paper,
-        borderRadius: BorderRadius.circular(24),
-        child: InteractiveViewer(
-          minScale: 0.8,
-          maxScale: 4,
-          child: _SheetPreview(path: widget.path),
+        child: _buildRotatedViewport(
+          height: imageHeight,
+          backgroundColor: AppPalette.paper,
+          borderRadius: BorderRadius.circular(24),
+          child: InteractiveViewer(
+            minScale: 0.8,
+            maxScale: 4,
+            boundaryMargin: const EdgeInsets.all(80),
+            clipBehavior: Clip.none,
+            child: _SheetPreview(path: widget.path),
+          ),
         ),
-      ),
-    );
+      );
   }
 }
+
+enum _PdfReadingMode { continuous, paged }
 
 class FullscreenScoreViewer extends StatefulWidget {
   const FullscreenScoreViewer({
@@ -2031,16 +2035,20 @@ class FullscreenScoreViewer extends StatefulWidget {
 
 class _FullscreenScoreViewerState extends State<FullscreenScoreViewer> {
   PdfController? _pdfController;
+  final TransformationController _pdfZoomController = TransformationController();
+  final TransformationController _imageZoomController = TransformationController();
   int _currentPage = 1;
   bool _showControls = true;
+  late _PdfReadingMode _readingMode;
+  late int _rotationQuarterTurns;
+  TapDownDetails? _imageDoubleTapDetails;
 
-  Axis get _effectiveScrollDirection {
-    if (!widget.rotationQuarterTurns.isOdd) {
-      return widget.scrollDirection;
+  Axis get _effectivePdfScrollDirection {
+    final baseDirection = _isPagedMode ? widget.scrollDirection : Axis.horizontal;
+    if (!_rotationQuarterTurns.isOdd) {
+      return baseDirection;
     }
-    return widget.scrollDirection == Axis.vertical
-        ? Axis.horizontal
-        : Axis.vertical;
+    return baseDirection == Axis.vertical ? Axis.horizontal : Axis.vertical;
   }
 
   void _initializePdfController() {
@@ -2051,10 +2059,144 @@ class _FullscreenScoreViewerState extends State<FullscreenScoreViewer> {
     _pdfController = PdfController(document: PdfDocument.openFile(widget.path));
   }
 
+  bool get _isPagedMode => _readingMode == _PdfReadingMode.paged;
+
+  void _setReadingMode(_PdfReadingMode mode) {
+    setState(() {
+      _readingMode = mode;
+      _pdfZoomController.value = Matrix4.identity();
+    });
+  }
+
+  void _rotatePdf(int deltaQuarterTurns) {
+    setState(() {
+      _rotationQuarterTurns = (_rotationQuarterTurns + deltaQuarterTurns) % 4;
+      if (_rotationQuarterTurns < 0) {
+        _rotationQuarterTurns += 4;
+      }
+      _pdfZoomController.value = Matrix4.identity();
+      _imageZoomController.value = Matrix4.identity();
+    });
+  }
+
+  void _handlePdfMenuAction(String action) {
+    switch (action) {
+      case 'toggle_mode':
+        _setReadingMode(
+          _isPagedMode ? _PdfReadingMode.continuous : _PdfReadingMode.paged,
+        );
+        return;
+      case 'rotate_right':
+        _rotatePdf(1);
+        return;
+      case 'rotate_left':
+        _rotatePdf(-1);
+        return;
+    }
+  }
+
+  Future<void> _goToNextPage() async {
+    final controller = _pdfController;
+    final pagesCount = controller?.pagesCount;
+    if (controller == null || pagesCount == null || _currentPage >= pagesCount) {
+      return;
+    }
+
+    await controller.nextPage(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Future<void> _goToPreviousPage() async {
+    final controller = _pdfController;
+    if (controller == null || _currentPage <= 1) {
+      return;
+    }
+
+    await controller.previousPage(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Widget _buildPdfViewport() {
+    final pdfView = PdfView(
+      controller: _pdfController!,
+      scrollDirection: _effectivePdfScrollDirection,
+      pageSnapping: _isPagedMode,
+      physics: _isPagedMode
+          ? const PageScrollPhysics()
+          : const BouncingScrollPhysics(),
+      backgroundDecoration: const BoxDecoration(
+        color: Colors.black,
+      ),
+      onPageChanged: (page) => setState(() => _currentPage = page),
+    );
+
+    if (_isPagedMode) {
+      return pdfView;
+    }
+
+    return InteractiveViewer(
+      transformationController: _pdfZoomController,
+      minScale: 1,
+      maxScale: 4,
+      panEnabled: true,
+      scaleEnabled: true,
+      boundaryMargin: const EdgeInsets.all(80),
+      clipBehavior: Clip.none,
+      child: SizedBox.expand(child: pdfView),
+    );
+  }
+
+  Widget _buildImageViewport() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTapDown: (details) => _imageDoubleTapDetails = details,
+          onDoubleTap: () {
+            final tapPosition =
+                _imageDoubleTapDetails?.localPosition ??
+                Offset(constraints.maxWidth / 2, constraints.maxHeight / 2);
+            final currentScale = _imageZoomController.value.getMaxScaleOnAxis();
+            if (currentScale > 1.05) {
+              _imageZoomController.value = Matrix4.identity();
+              return;
+            }
+
+            const targetScale = 2.5;
+            _imageZoomController.value = Matrix4.identity()
+              ..translateByDouble(
+                -tapPosition.dx * (targetScale - 1),
+                -tapPosition.dy * (targetScale - 1),
+                0,
+                1,
+              )
+              ..scaleByDouble(targetScale, targetScale, 1, 1);
+          },
+          child: InteractiveViewer(
+            transformationController: _imageZoomController,
+            minScale: 0.8,
+            maxScale: 5,
+            boundaryMargin: const EdgeInsets.all(120),
+            clipBehavior: Clip.none,
+            child: SizedBox(
+              width: constraints.maxWidth,
+              height: constraints.maxHeight,
+              child: _SheetPreview(path: widget.path),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildFullscreenRotatedViewport(Widget child) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (!widget.rotationQuarterTurns.isOdd) {
+        if (!_rotationQuarterTurns.isOdd) {
           return child;
         }
 
@@ -2069,7 +2211,7 @@ class _FullscreenScoreViewerState extends State<FullscreenScoreViewer> {
               width: constraints.maxHeight,
               height: constraints.maxWidth,
               child: RotatedBox(
-                quarterTurns: widget.rotationQuarterTurns,
+                quarterTurns: _rotationQuarterTurns,
                 child: child,
               ),
             ),
@@ -2083,6 +2225,8 @@ class _FullscreenScoreViewerState extends State<FullscreenScoreViewer> {
   void initState() {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _readingMode = _PdfReadingMode.continuous;
+    _rotationQuarterTurns = widget.rotationQuarterTurns;
     _initializePdfController();
   }
 
@@ -2093,6 +2237,12 @@ class _FullscreenScoreViewerState extends State<FullscreenScoreViewer> {
       _pdfController?.dispose();
       _initializePdfController();
       _currentPage = 1;
+      _imageZoomController.value = Matrix4.identity();
+    }
+    if (oldWidget.path != widget.path ||
+        oldWidget.rotationQuarterTurns != widget.rotationQuarterTurns) {
+      _rotationQuarterTurns = widget.rotationQuarterTurns;
+      _imageZoomController.value = Matrix4.identity();
     }
   }
 
@@ -2100,6 +2250,8 @@ class _FullscreenScoreViewerState extends State<FullscreenScoreViewer> {
   void dispose() {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _pdfController?.dispose();
+    _pdfZoomController.dispose();
+    _imageZoomController.dispose();
     super.dispose();
   }
 
@@ -2108,81 +2260,179 @@ class _FullscreenScoreViewerState extends State<FullscreenScoreViewer> {
     final isPdf = widget.path.toLowerCase().endsWith('.pdf');
     return Scaffold(
       backgroundColor: Colors.black,
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _showControls = !_showControls),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (isPdf)
-              if (_pdfController != null)
-                _buildFullscreenRotatedViewport(
-                  PdfView(
-                    controller: _pdfController!,
-                    scrollDirection: _effectiveScrollDirection,
-                    backgroundDecoration: const BoxDecoration(
-                      color: Colors.black,
-                    ),
-                    onPageChanged: (page) => setState(() => _currentPage = page),
-                  ),
-                )
-              else
-                const SizedBox.shrink()
-            else
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (isPdf)
+            if (_pdfController != null)
               _buildFullscreenRotatedViewport(
-                Center(
-                  child: InteractiveViewer(
-                    minScale: 0.8,
-                    maxScale: 5,
-                    child: _SheetPreview(path: widget.path),
+                _buildPdfViewport(),
+              )
+            else
+              const SizedBox.shrink()
+          else
+            _buildFullscreenRotatedViewport(
+              _buildImageViewport(),
+            ),
+          if (isPdf && _isPagedMode)
+            Positioned.fill(
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: _EdgeNavigationZone(
+                      alignment: Alignment.centerLeft,
+                      icon: Icons.chevron_left,
+                      visible: _showControls,
+                      onTap: _goToPreviousPage,
+                    ),
                   ),
-                ),
+                  Expanded(
+                    flex: 4,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () => setState(() => _showControls = !_showControls),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 3,
+                    child: _EdgeNavigationZone(
+                      alignment: Alignment.centerRight,
+                      icon: Icons.chevron_right,
+                      visible: _showControls,
+                      onTap: _goToNextPage,
+                    ),
+                  ),
+                ],
               ),
-            AnimatedPositioned(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-              top: _showControls ? 0 : -120,
-              left: 0,
-              right: 0,
-              child: SafeArea(
-                bottom: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                  child: Row(
-                    children: [
+            ),
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            top: _showControls ? 0 : -120,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                child: Row(
+                  children: [
+                    Material(
+                      color: const Color(0xCC000000),
+                      shape: const CircleBorder(),
+                      child: IconButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        tooltip: 'Cerrar',
+                      ),
+                    ),
+                    const Spacer(),
+                    if (isPdf)
                       Material(
                         color: const Color(0xCC000000),
                         shape: const CircleBorder(),
-                        child: IconButton(
-                          onPressed: () => Navigator.of(context).pop(),
-                          icon: const Icon(Icons.arrow_back, color: Colors.white),
-                          tooltip: 'Cerrar',
+                        child: PopupMenuButton<String>(
+                          tooltip: 'Opciones PDF',
+                          onSelected: _handlePdfMenuAction,
+                          color: const Color(0xEE101010),
+                          icon: const Icon(Icons.more_vert, color: Colors.white),
+                          itemBuilder: (context) => [
+                            PopupMenuItem(
+                              value: 'toggle_mode',
+                              child: Text(
+                                _isPagedMode
+                                    ? 'Cambiar a continuo'
+                                    : 'Cambiar a paginas',
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'rotate_left',
+                              child: Text('Girar a la izquierda'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'rotate_right',
+                              child: Text('Girar a la derecha'),
+                            ),
+                          ],
                         ),
                       ),
-                      const Spacer(),
-                      if (isPdf) ...[
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xCC000000),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            'Pag. $_currentPage',
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                        ),
-                      ],
-                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (isPdf)
+            AnimatedPositioned(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+              bottom: _showControls ? 24 : -80,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                ignoring: true,
+                child: SafeArea(
+                  top: false,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC000000),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'Pag. $_currentPage',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _EdgeNavigationZone extends StatelessWidget {
+  const _EdgeNavigationZone({
+    required this.alignment,
+    required this.icon,
+    required this.visible,
+    required this.onTap,
+  });
+
+  final Alignment alignment;
+  final IconData icon;
+  final bool visible;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: onTap,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 160),
+        opacity: visible ? 1 : 0,
+        child: Align(
+          alignment: alignment,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Container(
+              width: 52,
+              height: 52,
+              decoration: const BoxDecoration(
+                color: Color(0x70000000),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: Colors.white, size: 34),
+            ),
+          ),
         ),
       ),
     );
